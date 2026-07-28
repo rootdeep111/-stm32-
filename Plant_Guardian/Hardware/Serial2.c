@@ -1,210 +1,161 @@
 #include "stm32f10x.h"                  // Device header
 #include <stdio.h>
 #include <stdarg.h>
+#include "FreeRTOS.h"
+#include "task.h"
 
-char Serial_RxPacket2[100];				//¶¨Òå½ÓÊÕÊı¾İ°üÊı×é£¬Êı¾İ°ü¸ñÊ½"@MSG\r\n"
-uint8_t Serial_RxFlag2;					//¶¨Òå½ÓÊÕÊı¾İ°ü±êÖ¾Î»
+char Serial_RxPacket2[100];				/* æ¥æ”¶æ•°æ®åŒ…æ•°ç»„ï¼Œæ ¼å¼ "@MSG\r\n" */
+uint8_t Serial_RxFlag2;					/* æ¥æ”¶æ•°æ®åŒ…æ ‡å¿—ä½ */
+
+/* FreeRTOS ä»»åŠ¡å¥æŸ„ (ç”± main.c å®šä¹‰) */
+extern TaskHandle_t xVoiceCommTaskHandle;
 
 /**
-  * º¯    Êı£º´®¿Ú³õÊ¼»¯
-  * ²Î    Êı£ºÎŞ
-  * ·µ »Ø Öµ£ºÎŞ
+  * å‡½    æ•°ï¼šä¸²å£2åˆå§‹åŒ– (è¯­éŸ³æ¨¡å—)
   */
 void Serial2_Init(void)
 {
-	/*¿ªÆôÊ±ÖÓ*/
-	RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART2, ENABLE);	//¿ªÆôUSART2µÄÊ±ÖÓ
-	RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA, ENABLE);	//¿ªÆôGPIOAµÄÊ±ÖÓ
+	RCC_APB1PeriphClockCmd(RCC_APB1Periph_USART2, ENABLE);
+	RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA, ENABLE);
 	
-	/*GPIO³õÊ¼»¯*/
 	GPIO_InitTypeDef GPIO_InitStructure;
 	GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;
 	GPIO_InitStructure.GPIO_Pin = GPIO_Pin_2;
 	GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
-	GPIO_Init(GPIOA, &GPIO_InitStructure);					//½«PA2Òı½Å³õÊ¼»¯Îª¸´ÓÃÍÆÍìÊä³ö
+	GPIO_Init(GPIOA, &GPIO_InitStructure);
 	
 	GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
 	GPIO_InitStructure.GPIO_Pin = GPIO_Pin_3;
 	GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
-	GPIO_Init(GPIOA, &GPIO_InitStructure);					//½«PA3Òı½Å³õÊ¼»¯ÎªÉÏÀ­ÊäÈë
+	GPIO_Init(GPIOA, &GPIO_InitStructure);
 	
-	/*USART³õÊ¼»¯*/
-	USART_InitTypeDef USART_InitStructure;					//¶¨Òå½á¹¹Ìå±äÁ¿
-	USART_InitStructure.USART_BaudRate = 9600;				//²¨ÌØÂÊ
-	USART_InitStructure.USART_HardwareFlowControl = USART_HardwareFlowControl_None;	//Ó²¼şÁ÷¿ØÖÆ£¬²»ĞèÒª
-	USART_InitStructure.USART_Mode = USART_Mode_Tx | USART_Mode_Rx;	//Ä£Ê½£¬·¢ËÍÄ£Ê½ºÍ½ÓÊÕÄ£Ê½¾ùÑ¡Ôñ
-	USART_InitStructure.USART_Parity = USART_Parity_No;		//ÆæÅ¼Ğ£Ñé£¬²»ĞèÒª
-	USART_InitStructure.USART_StopBits = USART_StopBits_1;	//Í£Ö¹Î»£¬Ñ¡Ôñ1Î»
-	USART_InitStructure.USART_WordLength = USART_WordLength_8b;		//×Ö³¤£¬Ñ¡Ôñ8Î»
-	USART_Init(USART2, &USART_InitStructure);				//½«½á¹¹Ìå±äÁ¿½»¸øUSART_Init£¬ÅäÖÃUSART2
+	USART_InitTypeDef USART_InitStructure;
+	USART_InitStructure.USART_BaudRate = 9600;
+	USART_InitStructure.USART_HardwareFlowControl = USART_HardwareFlowControl_None;
+	USART_InitStructure.USART_Mode = USART_Mode_Tx | USART_Mode_Rx;
+	USART_InitStructure.USART_Parity = USART_Parity_No;
+	USART_InitStructure.USART_StopBits = USART_StopBits_1;
+	USART_InitStructure.USART_WordLength = USART_WordLength_8b;
+	USART_Init(USART2, &USART_InitStructure);
 	
-	/*ÖĞ¶ÏÊä³öÅäÖÃ*/
-	USART_ITConfig(USART2, USART_IT_RXNE, ENABLE);			//¿ªÆô´®¿Ú½ÓÊÕÊı¾İµÄÖĞ¶Ï
+	USART_ITConfig(USART2, USART_IT_RXNE, ENABLE);
 	
-	/*NVICÖĞ¶Ï·Ö×é*/
-	NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);			//ÅäÖÃNVICÎª·Ö×é2
+	/* FreeRTOS è¦æ±‚ä½¿ç”¨ NVIC_PriorityGroup_4ï¼Œåœ¨ main.c ä¸­å·²é…ç½® */
+	NVIC_InitTypeDef NVIC_InitStructure;
+	NVIC_InitStructure.NVIC_IRQChannel = USART2_IRQn;
+	NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
+	NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 5;  /* ä¼˜å…ˆçº§ 5ï¼Œå¯è°ƒç”¨ FreeRTOS API */
+	NVIC_InitStructure.NVIC_IRQChannelSubPriority = 0;
+	NVIC_Init(&NVIC_InitStructure);
 	
-	/*NVICÅäÖÃ*/
-	NVIC_InitTypeDef NVIC_InitStructure;					//¶¨Òå½á¹¹Ìå±äÁ¿
-	NVIC_InitStructure.NVIC_IRQChannel = USART2_IRQn;		//Ñ¡ÔñÅäÖÃNVICµÄUSART2Ïß
-	NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;			//Ö¸¶¨NVICÏßÂ·Ê¹ÄÜ
-	NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 1;		//Ö¸¶¨NVICÏßÂ·µÄÇÀÕ¼ÓÅÏÈ¼¶Îª1
-	NVIC_InitStructure.NVIC_IRQChannelSubPriority = 1;		//Ö¸¶¨NVICÏßÂ·µÄÏìÓ¦ÓÅÏÈ¼¶Îª1
-	NVIC_Init(&NVIC_InitStructure);							//½«½á¹¹Ìå±äÁ¿½»¸øNVIC_Init£¬ÅäÖÃNVICÍâÉè
-	
-	/*USARTÊ¹ÄÜ*/
-	USART_Cmd(USART2, ENABLE);								//Ê¹ÄÜUSART2£¬´®¿Ú¿ªÊ¼ÔËĞĞ
+	USART_Cmd(USART2, ENABLE);
 }
 
-/**
-  * º¯    Êı£º´®¿Ú·¢ËÍÒ»¸ö×Ö½Ú
-  * ²Î    Êı£ºByte Òª·¢ËÍµÄÒ»¸ö×Ö½Ú
-  * ·µ »Ø Öµ£ºÎŞ
-  */
 void Serial2_SendByte(uint8_t Byte)
 {
-	USART_SendData(USART2, Byte);		//½«×Ö½ÚÊı¾İĞ´ÈëÊı¾İ¼Ä´æÆ÷£¬Ğ´ÈëºóUSART×Ô¶¯Éú³ÉÊ±Ğò²¨ĞÎ
-	while (USART_GetFlagStatus(USART2, USART_FLAG_TXE) == RESET);	//µÈ´ı·¢ËÍÍê³É
-	/*ÏÂ´ÎĞ´ÈëÊı¾İ¼Ä´æÆ÷»á×Ô¶¯Çå³ı·¢ËÍÍê³É±êÖ¾Î»£¬¹Ê´ËÑ­»·ºó£¬ÎŞĞèÇå³ı±êÖ¾Î»*/
+	USART_SendData(USART2, Byte);
+	while (USART_GetFlagStatus(USART2, USART_FLAG_TXE) == RESET);
 }
 
-/**
-  * º¯    Êı£º´®¿Ú·¢ËÍÒ»¸öÊı×é
-  * ²Î    Êı£ºArray Òª·¢ËÍÊı×éµÄÊ×µØÖ·
-  * ²Î    Êı£ºLength Òª·¢ËÍÊı×éµÄ³¤¶È
-  * ·µ »Ø Öµ£ºÎŞ
-  */
 void Serial2_SendArray(uint8_t *Array, uint16_t Length)
 {
 	uint16_t i;
-	for (i = 0; i < Length; i ++)		//±éÀúÊı×é
+	for (i = 0; i < Length; i ++)
 	{
-		Serial2_SendByte(Array[i]);		//ÒÀ´Îµ÷ÓÃSerial2_SendByte·¢ËÍÃ¿¸ö×Ö½ÚÊı¾İ
+		Serial2_SendByte(Array[i]);
 	}
 }
 
-/**
-  * º¯    Êı£º´®¿Ú·¢ËÍÒ»¸ö×Ö·û´®
-  * ²Î    Êı£ºString Òª·¢ËÍ×Ö·û´®µÄÊ×µØÖ·
-  * ·µ »Ø Öµ£ºÎŞ
-  */
 void Serial2_SendString(char *String)
 {
 	uint8_t i;
-	for (i = 0; String[i] != '\0'; i ++)//±éÀú×Ö·ûÊı×é£¨×Ö·û´®£©£¬Óöµ½×Ö·û´®½áÊø±êÖ¾Î»ºóÍ£Ö¹
+	for (i = 0; String[i] != '\0'; i ++)
 	{
-		Serial2_SendByte(String[i]);		//ÒÀ´Îµ÷ÓÃSerial2_SendByte·¢ËÍÃ¿¸ö×Ö½ÚÊı¾İ
+		Serial2_SendByte(String[i]);
 	}
 }
 
-/**
-  * º¯    Êı£º´Î·½º¯Êı£¨ÄÚ²¿Ê¹ÓÃ£©
-  * ·µ »Ø Öµ£º·µ»ØÖµµÈÓÚXµÄY´Î·½
-  */
 uint32_t Serial_Pow2(uint32_t X, uint32_t Y)
 {
-	uint32_t Result = 1;	//ÉèÖÃ½á¹û³õÖµÎª1
-	while (Y --)			//Ö´ĞĞY´Î
+	uint32_t Result = 1;
+	while (Y --)
 	{
-		Result *= X;		//½«XÀÛ³Ëµ½½á¹û
+		Result *= X;
 	}
 	return Result;
 }
 
-/**
-  * º¯    Êı£º´®¿Ú·¢ËÍÊı×Ö
-  * ²Î    Êı£ºNumber Òª·¢ËÍµÄÊı×Ö£¬·¶Î§£º0~4294967295
-  * ²Î    Êı£ºLength Òª·¢ËÍÊı×ÖµÄ³¤¶È£¬·¶Î§£º0~10
-  * ·µ »Ø Öµ£ºÎŞ
-  */
 void Serial2_SendNumber(uint32_t Number, uint8_t Length)
 {
 	uint8_t i;
-	for (i = 0; i < Length; i ++)		//¸ù¾İÊı×Ö³¤¶È±éÀúÊı×ÖµÄÃ¿Ò»Î»
+	for (i = 0; i < Length; i ++)
 	{
-		Serial2_SendByte(Number / Serial_Pow2(10, Length - i - 1) % 10 + '0');	//ÒÀ´Îµ÷ÓÃSerial2_SendByte·¢ËÍÃ¿Î»Êı×Ö
+		Serial2_SendByte(Number / Serial_Pow2(10, Length - i - 1) % 10 + '0');
 	}
 }
 
-/**
-  * º¯    Êı£ºÊ¹ÓÃprintfĞèÒªÖØ¶¨ÏòµÄµ×²ãº¯Êı
-  * ²Î    Êı£º±£³ÖÔ­Ê¼¸ñÊ½¼´¿É£¬ÎŞĞè±ä¶¯
-  * ·µ »Ø Öµ£º±£³ÖÔ­Ê¼¸ñÊ½¼´¿É£¬ÎŞĞè±ä¶¯
-  */
-//int fputc(int ch, FILE *f)
-//{
-//	Serial2_SendByte(ch);			//½«printfµÄµ×²ãÖØ¶¨Ïòµ½×Ô¼ºµÄ·¢ËÍ×Ö½Úº¯Êı
-//	return ch;
-//}
-
-/**
-  * º¯    Êı£º×Ô¼º·â×°µÄprinfº¯Êı
-  * ²Î    Êı£ºformat ¸ñÊ½»¯×Ö·û´®
-  * ²Î    Êı£º... ¿É±äµÄ²ÎÊıÁĞ±í
-  * ·µ »Ø Öµ£ºÎŞ
-  */
 void Serial2_Printf(char *format, ...)
 {
-	char String[100];				//¶¨Òå×Ö·ûÊı×é
-	va_list arg;					//¶¨Òå¿É±ä²ÎÊıÁĞ±íÊı¾İÀàĞÍµÄ±äÁ¿arg
-	va_start(arg, format);			//´Óformat¿ªÊ¼£¬½ÓÊÕ²ÎÊıÁĞ±íµ½arg±äÁ¿
-	vsprintf(String, format, arg);	//Ê¹ÓÃvsprintf´òÓ¡¸ñÊ½»¯×Ö·û´®ºÍ²ÎÊıÁĞ±íµ½×Ö·ûÊı×éÖĞ
-	va_end(arg);					//½áÊø±äÁ¿arg
-	Serial2_SendString(String);		//´®¿Ú·¢ËÍ×Ö·ûÊı×é£¨×Ö·û´®£©
+	char String[100];
+	va_list arg;
+	va_start(arg, format);
+	vsprintf(String, format, arg);
+	va_end(arg);
+	Serial2_SendString(String);
 }
 
 /**
-  * º¯    Êı£ºUSART2ÖĞ¶Ïº¯Êı
-  * ²Î    Êı£ºÎŞ
-  * ·µ »Ø Öµ£ºÎŞ
-  * ×¢ÒâÊÂÏî£º´Ëº¯ÊıÎªÖĞ¶Ïº¯Êı£¬ÎŞĞèµ÷ÓÃ£¬ÖĞ¶Ï´¥·¢ºó×Ô¶¯Ö´ĞĞ
-  *           º¯ÊıÃûÎªÔ¤ÁôµÄÖ¸¶¨Ãû³Æ£¬¿ÉÒÔ´ÓÆô¶¯ÎÄ¼ş¸´ÖÆ
-  *           ÇëÈ·±£º¯ÊıÃûÕıÈ·£¬²»ÄÜÓĞÈÎºÎ²îÒì£¬·ñÔòÖĞ¶Ïº¯Êı½«²»ÄÜ½øÈë
+  * å‡½    æ•°ï¼šUSART2 ä¸­æ–­å¤„ç†å‡½æ•°
+  *         æ¥æ”¶è¯­éŸ³æ¨¡å—æ•°æ®åŒ…ï¼Œé€šè¿‡ FreeRTOS ä»»åŠ¡é€šçŸ¥å”¤é†’è¯­éŸ³é€šä¿¡ä»»åŠ¡
   */
 void USART2_IRQHandler(void)
 {
-	static uint8_t RxState2 = 0;		//¶¨Òå±íÊ¾µ±Ç°×´Ì¬»ú×´Ì¬µÄ¾²Ì¬±äÁ¿
-	static uint8_t pRxPacket2 = 0;	//¶¨Òå±íÊ¾µ±Ç°½ÓÊÕÊı¾İÎ»ÖÃµÄ¾²Ì¬±äÁ¿
-	if (USART_GetITStatus(USART2, USART_IT_RXNE) == SET)	//ÅĞ¶ÏÊÇ·ñÊÇUSART2µÄ½ÓÊÕÊÂ¼ş´¥·¢µÄÖĞ¶Ï
+	static uint8_t RxState2 = 0;
+	static uint8_t pRxPacket2 = 0;
+	BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+	
+	if (USART_GetITStatus(USART2, USART_IT_RXNE) == SET)
 	{
-		uint8_t RxData = USART_ReceiveData(USART2);			//¶ÁÈ¡Êı¾İ¼Ä´æÆ÷£¬´æ·ÅÔÚ½ÓÊÕµÄÊı¾İ±äÁ¿
+		uint8_t RxData = USART_ReceiveData(USART2);
 		
-		/*Ê¹ÓÃ×´Ì¬»úµÄË¼Â·£¬ÒÀ´Î´¦ÀíÊı¾İ°üµÄ²»Í¬²¿·Ö*/
-		
-		/*µ±Ç°×´Ì¬Îª0£¬½ÓÊÕÊı¾İ°ü°üÍ·*/
 		if (RxState2 == 0)
 		{
-			if (RxData == '@' && Serial_RxFlag2 == 0)		//Èç¹ûÊı¾İÈ·ÊµÊÇ°üÍ·£¬²¢ÇÒÉÏÒ»¸öÊı¾İ°üÒÑ´¦ÀíÍê±Ï
+			if (RxData == '@' && Serial_RxFlag2 == 0)
 			{
-				RxState2 = 1;			//ÖÃÏÂÒ»¸ö×´Ì¬
-				pRxPacket2 = 0;			//Êı¾İ°üµÄÎ»ÖÃ¹éÁã
+				RxState2 = 1;
+				pRxPacket2 = 0;
 			}
 		}
-		/*µ±Ç°×´Ì¬Îª1£¬½ÓÊÕÊı¾İ°üÊı¾İ£¬Í¬Ê±ÅĞ¶ÏÊÇ·ñ½ÓÊÕµ½ÁËµÚÒ»¸ö°üÎ²*/
 		else if (RxState2 == 1)
 		{
-			if (RxData == '\r')			//Èç¹ûÊÕµ½µÚÒ»¸ö°üÎ²
+			if (RxData == '\r')
 			{
-				RxState2 = 2;			//ÖÃÏÂÒ»¸ö×´Ì¬
+				RxState2 = 2;
 			}
-			else						//½ÓÊÕµ½ÁËÕı³£µÄÊı¾İ
+			else
 			{
-				Serial_RxPacket2[pRxPacket2] = RxData;		//½«Êı¾İ´æÈëÊı¾İ°üÊı×éµÄÖ¸¶¨Î»ÖÃ
-				pRxPacket2 ++;			//Êı¾İ°üµÄÎ»ÖÃ×ÔÔö
+				Serial_RxPacket2[pRxPacket2] = RxData;
+				pRxPacket2 ++;
 			}
 		}
-		/*µ±Ç°×´Ì¬Îª2£¬½ÓÊÕÊı¾İ°üµÚ¶ş¸ö°üÎ²*/
 		else if (RxState2 == 2)
 		{
-			if (RxData == '\n')			//Èç¹ûÊÕµ½µÚ¶ş¸ö°üÎ²
+			if (RxData == '\n')
 			{
-				RxState2 = 0;			//×´Ì¬¹é0
-				Serial_RxPacket2[pRxPacket2] = '\0';			//½«ÊÕµ½µÄ×Ö·ûÊı¾İ°üÌí¼ÓÒ»¸ö×Ö·û´®½áÊø±êÖ¾
-				Serial_RxFlag2 = 1;		//½ÓÊÕÊı¾İ°ü±êÖ¾Î»ÖÃ1£¬³É¹¦½ÓÊÕÒ»¸öÊı¾İ°ü
+				RxState2 = 0;
+				Serial_RxPacket2[pRxPacket2] = '\0';
+				Serial_RxFlag2 = 1;
+				
+				/* é€šçŸ¥è¯­éŸ³é€šä¿¡ä»»åŠ¡å¤„ç†æ•°æ® */
+				if (xVoiceCommTaskHandle != NULL)
+				{
+					vTaskNotifyGiveFromISR(xVoiceCommTaskHandle, &xHigherPriorityTaskWoken);
+				}
 			}
 		}
 		
-		USART_ClearITPendingBit(USART2, USART_IT_RXNE);		//Çå³ı±êÖ¾Î»
+		USART_ClearITPendingBit(USART2, USART_IT_RXNE);
 	}
+	
+	portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
 }
-

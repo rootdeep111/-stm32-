@@ -1,6 +1,8 @@
 #include "stm32f10x.h"                  // Device header
 #include <stdio.h>
 #include <stdarg.h>
+#include "FreeRTOS.h"
+#include "task.h"
 #include "OLED.h"
 #include "string.h"
 #include "LED.h"
@@ -13,6 +15,9 @@
 
 char Serial_RxPacket[100];
 uint8_t Serial_RxFlag;
+
+/* FreeRTOS 任务句柄 (由 main.c 定义) */
+extern TaskHandle_t xBTCommTaskHandle;
 
 void Serial_Init(void)
 {
@@ -41,13 +46,12 @@ void Serial_Init(void)
 	
 	USART_ITConfig(USART1, USART_IT_RXNE, ENABLE);
 	
-	NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
-	
+	/* FreeRTOS 要求使用 NVIC_PriorityGroup_4，在 main.c 中已配置 */
 	NVIC_InitTypeDef NVIC_InitStructure;
 	NVIC_InitStructure.NVIC_IRQChannel = USART1_IRQn;
 	NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
-	NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 1;
-	NVIC_InitStructure.NVIC_IRQChannelSubPriority = 1;
+	NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 5;  /* 优先级 5，可调用 FreeRTOS API */
+	NVIC_InitStructure.NVIC_IRQChannelSubPriority = 0;
 	NVIC_Init(&NVIC_InitStructure);
 	
 	USART_Cmd(USART1, ENABLE);
@@ -116,6 +120,8 @@ void USART1_IRQHandler(void)
 {
 	static uint8_t RxState = 0;
 	static uint8_t pRxPacket = 0;
+	BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+	
 	if (USART_GetITStatus(USART1, USART_IT_RXNE) == SET)
 	{
 		uint8_t RxData = USART_ReceiveData(USART1);
@@ -135,6 +141,12 @@ void USART1_IRQHandler(void)
 				RxState = 0;
 				Serial_RxPacket[pRxPacket] = '\0';
 				Serial_RxFlag = 1;
+				
+				/* 通知蓝牙通信任务处理数据 */
+				if (xBTCommTaskHandle != NULL)
+				{
+					vTaskNotifyGiveFromISR(xBTCommTaskHandle, &xHigherPriorityTaskWoken);
+				}
 			}
 			else
 			{
@@ -145,11 +157,6 @@ void USART1_IRQHandler(void)
 		
 		USART_ClearITPendingBit(USART1, USART_IT_RXNE);
 	}
+	
+	portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
 }
-
-
-
-
-
-
-

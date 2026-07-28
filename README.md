@@ -73,7 +73,7 @@
 | DisplayTask | 低 | 500ms | 刷新 OLED 显示最新传感器数据 |
 | WatchdogTask | 低 | 60s | 检测手动模式超时，自动切回自动模式 |
 
-> **注**：当前代码版本为裸机循环架构，FreeRTOS 多任务版本为后续迭代方向。裸机版已完整实现全部功能逻辑，可直接运行。
+> **注**：项目已完整移植 FreeRTOS V11.1.0，采用多任务实时调度架构。互斥锁保护全局状态，任务通知机制实现 ISR→Task 高效通信。
 
 ---
 
@@ -191,7 +191,7 @@
 |------|------|
 | IDE | Keil MDK-ARM V5 |
 | 固件库 | STM32F10x Standard Peripheral Library V3.5.0 |
-| RTOS | FreeRTOS V10.x（计划引入） |
+| RTOS | FreeRTOS V11.1.0 |
 | 编译器 | ARMCC V5.06 |
 | 下载调试 | ST-Link / J-Link |
 
@@ -210,10 +210,15 @@ Plant_Guardian/
 │   └── stm32f10x.h              # 寄存器定义
 ├── Library/                     # STM32 标准外设库 V3.5.0
 │   └── stm32f10x_*.c/h          # 23 个外设驱动模块
+├── FreeRTOS/                    # FreeRTOS V11.1.0 内核
+│   ├── tasks.c / queue.c / ...  # 内核源文件
+│   ├── include/                 # 内核头文件
+│   └── portable/                # Cortex-M3 移植层 (port.c / heap_4.c)
 ├── User/                        # 应用层
-│   ├── main.c                   # 主程序入口
+│   ├── main.c                   # 主程序入口 (FreeRTOS 多任务)
+│   ├── FreeRTOSConfig.h         # FreeRTOS 配置文件
 │   ├── stm32f10x_conf.h         # 外设库配置文件
-│   └── stm32f10x_it.c/h         # 中断服务函数
+│   └── stm32f10x_it.c/h         # 中断服务函数 (由 FreeRTOS 接管 SysTick/PendSV/SVC)
 ├── Hardware/                    # 硬件驱动层
 │   ├── LED.c/h                  # 补光灯驱动
 │   ├── bump.c/h                 # 水泵驱动

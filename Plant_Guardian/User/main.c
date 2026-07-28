@@ -1,357 +1,509 @@
-#include "stm32f10x.h"                  // Device header
+/**
+  ******************************************************************************
+  * @file    main.c
+  * @brief   è”¬èœå¤§æ£šæ™ºèƒ½å…»æŠ¤ç»ˆç«¯ - FreeRTOS å¤šä»»åŠ¡ä¸»ç¨‹åº
+  * @author  zj
+  * @version FreeRTOS V11.1.0
+  *
+  * ä»»åŠ¡åˆ’åˆ†:
+  *   SensorTask     (ä¼˜å…ˆçº§ 3, å‘¨æœŸ 2s)    - ä¼ æ„Ÿå™¨æ•°æ®é‡‡é›†
+  *   ControlTask    (ä¼˜å…ˆçº§ 2, å‘¨æœŸ 1s)    - è‡ªåŠ¨æ§åˆ¶é€»è¾‘
+  *   BTCommTask     (ä¼˜å…ˆçº§ 2, äº‹ä»¶é©±åŠ¨)    - è“ç‰™æŒ‡ä»¤å¤„ç†
+  *   VoiceCommTask  (ä¼˜å…ˆçº§ 2, äº‹ä»¶é©±åŠ¨)    - è¯­éŸ³æŒ‡ä»¤å¤„ç†
+  *   DisplayTask    (ä¼˜å…ˆçº§ 1, å‘¨æœŸ 500ms) - OLED åˆ·æ–°
+  *   WatchdogTask   (ä¼˜å…ˆçº§ 1, å‘¨æœŸ 60s)   - è¶…æ—¶è‡ªåŠ¨æ¢å¤
+  ******************************************************************************
+  */
 
+#include "stm32f10x.h"
 #include "string.h"
 #include <math.h>
 #include <stdlib.h>
 
+/* FreeRTOS */
+#include "FreeRTOS.h"
+#include "task.h"
+#include "semphr.h"
+
+/* ç³»ç»ŸæœåŠ¡ */
 #include "Delay.h"
 #include "MyRTC.h"
 
+/* ç¡¬ä»¶é©±åŠ¨ */
 #include "LED.h"
 #include "bump.h"
-
 #include "OLED.h"
 #include "Serial.h"
 #include "Serial2.h"
-
 #include "GY30.h"
 #include "Soil.h"
 #include "DHT11.h"
 
-uint8_t temp=0;
-uint8_t humi=0;
-uint8_t temp2=0;
-uint8_t humi2=0;
-float light;
-float Soil_humi;
+/*===========================================================================
+ * å…¨å±€å˜é‡ - ä¼ æ„Ÿå™¨æ•°æ® (Cortex-M3 32ä½è¯»å†™åŸå­ï¼Œvolatile ä¿è¯å¯è§æ€§)
+ *===========================================================================*/
+volatile uint8_t  g_temp      = 0;
+volatile uint8_t  g_humi      = 0;
+volatile uint8_t  g_temp2     = 0;
+volatile uint8_t  g_humi2     = 0;
+volatile float    g_light     = 0.0f;
+volatile float    g_Soil_humi = 0.0f;
 
-void voice_control(void);
-void blue_control(void);
+/*===========================================================================
+ * å…¨å±€å˜é‡ - ç³»ç»ŸçŠ¶æ€
+ *===========================================================================*/
+volatile uint8_t  g_Auto_flag   = 1;     /* è‡ªåŠ¨æ¨¡å¼æ ‡å¿— */
+volatile uint32_t g_manual_time = 0;     /* æ‰‹åŠ¨æ¨¡å¼å¼€å§‹æ—¶é—´ */
 
-uint8_t Auto_flag=1;
-uint32_t manual_time=0;
-uint32_t current_time=5;
+/*===========================================================================
+ * äº’æ–¥é” - ä¿æŠ¤æ¨¡å¼åˆ‡æ¢
+ *===========================================================================*/
+SemaphoreHandle_t xModeMutex = NULL;
 
-int main(void)
+/*===========================================================================
+ * ä»»åŠ¡å¥æŸ„ (ä¾› ISR ä½¿ç”¨ task notification)
+ *===========================================================================*/
+TaskHandle_t xBTCommTaskHandle    = NULL;
+TaskHandle_t xVoiceCommTaskHandle = NULL;
+
+/*===========================================================================
+ * å‡½æ•°å£°æ˜
+ *===========================================================================*/
+static void prvSensorTask( void *pvParameters );
+static void prvControlTask( void *pvParameters );
+static void prvBTCommTask( void *pvParameters );
+static void prvVoiceCommTask( void *pvParameters );
+static void prvDisplayTask( void *pvParameters );
+static void prvWatchdogTask( void *pvParameters );
+
+/*===========================================================================
+ * ç¡¬ä»¶åˆå§‹åŒ–
+ *===========================================================================*/
+static void prvHardwareInit( void )
 {
-	MyRTC_Init();		
-	
-	LED_Init();
-	Bump_Init();
-	
-	OLED_Init();
-	Serial_Init();
-	Serial2_Init();
-	
-	GY30_Init();
-	Soil_Init();
-	DHT11_Init();
-	
-	
-	OLED_ShowString(1,1,"lx");
-	OLED_ShowString(1,9,"soil:");
-	OLED_ShowChar(1,16,'%');
-	OLED_ShowString(2, 1, "te:");
-	OLED_ShowString(2, 8, "hu:");
-	OLED_ShowString(2, 15, "%");
-	OLED_ShowString(3, 1, "Rx:");
-	OLED_ShowString(4, 1, "Tx:");
-	
-	Single_Write_BH1750(Continuously_H_Resolution_Mode);
-	Soil_humi=Soil_humidity();
-	DHT11_Receive_Data(& temp, &temp2, &humi, &humi2);
-	Delay_ms(120);
-	light = Multiple_read_BH1750();      
-	
-	
-	while (1)
-	{
-	
-		blue_control();
-		voice_control();
-		
-		Single_Write_BH1750(Continuously_H_Resolution_Mode);
-		Soil_humi=Soil_humidity();
-		DHT11_Receive_Data(& temp, &temp2, &humi, &humi2);
-		
+    /* FreeRTOS è¦æ±‚ NVIC ä¼˜å…ˆçº§åˆ†ç»„ä¸º 4 (å…¨éƒ¨ç”¨äºæŠ¢å ä¼˜å…ˆçº§) */
+    NVIC_PriorityGroupConfig( NVIC_PriorityGroup_4 );
 
-		OLED_ShowNum(2,4,temp,3);
-		OLED_ShowNum(2,11,humi,3);
-		OLED_ShowNum(1,14,Soil_humi,2);
-		Delay_ms(100);
-		light = Multiple_read_BH1750();      //¶Á³öÊı¾İ
-        OLED_ShowNum(1,3,light,5);
-		
-		blue_control();
-		voice_control();
-		
-		MyRTC_ReadTime();
-		current_time=MyRTC_Time[4]*60+MyRTC_Time[5];
-		if(current_time>=manual_time)
-		{
-			if((current_time-manual_time)>=60)
-			{
-				Auto_flag=1;
-			}
-		}
-		else if(current_time<manual_time)
-		{
-			if((current_time+60*60-manual_time)>=60)
-			{
-				Auto_flag=1;
-			}
-		}
-		
+    MyRTC_Init();
 
-		blue_control();
-		voice_control();
-		
-		if((Auto_flag==1)&&(manual_time!=0))
-		{
-			manual_time=0;
-			Serial2_Printf("%d\r\n",70000);	
-		}
-			
-		
-		if(Auto_flag==1)
-		{
-			if(Soil_humi<=20)
-			{
-				Bump_ON();
-			}
-			if(Soil_humi>=60)
-			{
-				Bump_OFF();
-			}
-			if(light<=1000)
-			{
-				LED1_ON();
-				LED2_ON();
-			}
-			if(light>1000)
-			{
-				LED1_OFF();
-				LED2_OFF();
-			}
-		}
-		else ;
-	}
+    LED_Init();
+    Bump_Init();
+
+    OLED_Init();
+    Serial_Init();
+    Serial2_Init();
+
+    GY30_Init();
+    Soil_Init();
+    DHT11_Init();
+
+    /* OLED æ˜¾ç¤ºæ¡†æ¶ */
+    OLED_ShowString( 1, 1,  "lx" );
+    OLED_ShowString( 1, 9,  "soil:" );
+    OLED_ShowChar( 1, 16, '%' );
+    OLED_ShowString( 2, 1,  "te:" );
+    OLED_ShowString( 2, 8,  "hu:" );
+    OLED_ShowString( 2, 15, "%" );
+    OLED_ShowString( 3, 1,  "Rx:" );
+    OLED_ShowString( 4, 1,  "Tx:" );
+
+    /* é¦–æ¬¡è¯»å–ä¼ æ„Ÿå™¨ */
+    Single_Write_BH1750( Continuously_H_Resolution_Mode );
+    DHT11_Receive_Data( (uint8_t *)&g_temp, (uint8_t *)&g_temp2,
+                        (uint8_t *)&g_humi, (uint8_t *)&g_humi2 );
+    Delay_ms( 120 );
+    g_light = Multiple_read_BH1750();
+    g_Soil_humi = Soil_humidity();
 }
 
-
-
-
-void voice_control(void)
+/*===========================================================================
+ * ä¸»å‡½æ•° - åˆ›å»ºä»»åŠ¡å¹¶å¯åŠ¨è°ƒåº¦å™¨
+ *===========================================================================*/
+int main( void )
 {
-	if (Serial_RxFlag2 == 1)		//Èç¹û½ÓÊÕµ½Êı¾İ°ü
-		{
-			OLED_ShowString(3, 1,"Rx:             ");
-			OLED_ShowString(3, 5, Serial_RxPacket2);				//OLEDÇå³ıÖ¸¶¨Î»ÖÃ£¬²¢ÏÔÊ¾½ÓÊÕµ½µÄÊı¾İ°ü
-			
-			/*½«ÊÕµ½µÄÊı¾İ°üÓëÔ¤ÉèµÄÖ¸Áî¶Ô±È£¬ÒÔ´Ë¾ö¶¨½«ÒªÖ´ĞĞµÄ²Ù×÷*/
-			
-			
-			//²¹¹âµÆ
-			if (strcmp(Serial_RxPacket2, "led_on") == 0)			//Èç¹ûÊÕµ½LED_ONÖ¸Áî
-			{
-				Auto_flag=0;
-				MyRTC_ReadTime();
-				manual_time=MyRTC_Time[4]*60+MyRTC_Time[5];
-				LED1_ON();
-				LED2_ON();											//µãÁÁLED
-				Serial2_SendString("LED_ON_OK\r\n");				//´®¿Ú»Ø´«Ò»¸ö×Ö·û´®LED_ON_OK
-				OLED_ShowString(4, 4, "Tx:         ");
-				OLED_ShowString(4, 4, "LED_ON_OK");				//OLEDÇå³ıÖ¸¶¨Î»ÖÃ£¬²¢ÏÔÊ¾LED_ON_OK
-			}
-			else if (strcmp(Serial_RxPacket2, "led_off") == 0)	//Èç¹ûÊÕµ½LED_OFFÖ¸Áî
-			{
-				Auto_flag=0;
-				MyRTC_ReadTime();
-				manual_time=MyRTC_Time[4]*60+MyRTC_Time[5];
-				LED1_OFF();
-				LED2_OFF();										//Ï¨ÃğLED
-				Serial2_SendString("LED_OFF_OK\r\n");			//´®¿Ú»Ø´«Ò»¸ö×Ö·û´®LED_OFF_OK
-				OLED_ShowString(4, 4,"Tx:         ");
-				OLED_ShowString(4, 4, "LED_OFF_OK");			//OLEDÇå³ıÖ¸¶¨Î»ÖÃ£¬²¢ÏÔÊ¾LED_OFF_OK
-			}
-			
-			
-			
-			//Ë®±Ã
-			else if (strcmp(Serial_RxPacket2, "bump_on") == 0)	
-			{
-				Auto_flag=0;
-				MyRTC_ReadTime();
-				manual_time=MyRTC_Time[4]*60+MyRTC_Time[5];
-				Bump_ON();				
-				Serial2_SendString("bump_on_OK\r\n");			
-				OLED_ShowString(4, 4, "Tx:         ");
-				OLED_ShowString(4, 4, "bump_on_OK");			
-			}
-			
-			else if (strcmp(Serial_RxPacket2, "bump_off") == 0)	
-			{
-				Auto_flag=0;
-				MyRTC_ReadTime();
-				manual_time=MyRTC_Time[4]*60+MyRTC_Time[5];
-				Bump_OFF();									
-				Serial2_SendString("bump_off_OK\r\n");			
-				OLED_ShowString(4, 4, "Tx:         ");
-				OLED_ShowString(4, 4, "bump_off_OK");			
-			}
-			
-			
-			//ÎÂ¶È
-			else if (strcmp(Serial_RxPacket2, "temperature") == 0)	
-			{
-				Serial2_Printf("%d\r\n",temp);	
-				Delay_ms(1000);
-				Serial2_Printf("%d\r\n",temp);		
-			}
-			
-			
-			//Êª¶È
-			else if (strcmp(Serial_RxPacket2, "humidity") == 0)	
-			{
-				Serial2_Printf( "%.0f",Soil_humi);	
-				Delay_ms(1000);
-				Serial2_Printf( "%.0f",Soil_humi);			
-			}
-			
-			
-			//¹âÕÕ
-			else if (strcmp(Serial_RxPacket2, "light") == 0)	
-			{
-				Serial2_Printf( "%.0f",light);
-				Delay_ms(1000);
-				Serial2_Printf( "%.0f",light);			
-			}
-			
-			
-			
-			else						//ÉÏÊöËùÓĞÌõ¼ş¾ù²»Âú×ã£¬¼´ÊÕµ½ÁËÎ´ÖªÖ¸Áî
-			{
-				Serial2_SendString("ERROR_COMMAND\r\n");			//´®¿Ú»Ø´«Ò»¸ö×Ö·û´®ERROR_COMMAND
-				OLED_ShowString(4, 4, "                ");
-				OLED_ShowString(4, 4, "ERROR_COMMAND");			//OLEDÇå³ıÖ¸¶¨Î»ÖÃ£¬²¢ÏÔÊ¾ERROR_COMMAND
-			}
-			
-			Serial_RxFlag2 = 0;			//´¦ÀíÍê³Éºó£¬ĞèÒª½«½ÓÊÕÊı¾İ°ü±êÖ¾Î»ÇåÁã£¬·ñÔò½«ÎŞ·¨½ÓÊÕºóĞøÊı¾İ°ü
-		}
+    prvHardwareInit();
+
+    /* åˆ›å»ºäº’æ–¥é” */
+    xModeMutex = xSemaphoreCreateMutex();
+
+    /* åˆ›å»ºä»»åŠ¡ */
+    xTaskCreate( prvSensorTask,    "Sensor",   128, NULL, 3, NULL );
+    xTaskCreate( prvControlTask,   "Control",  128, NULL, 2, NULL );
+    xTaskCreate( prvBTCommTask,    "BTComm",   256, NULL, 2, &xBTCommTaskHandle );
+    xTaskCreate( prvVoiceCommTask, "VoiceComm",256, NULL, 2, &xVoiceCommTaskHandle );
+    xTaskCreate( prvDisplayTask,   "Display",  128, NULL, 1, NULL );
+    xTaskCreate( prvWatchdogTask,  "Watchdog", 64,  NULL, 1, NULL );
+
+    /* å¯åŠ¨è°ƒåº¦å™¨ */
+    vTaskStartScheduler();
+
+    /* æ­£å¸¸æƒ…å†µä¸‹ä¸ä¼šè¿è¡Œåˆ°è¿™é‡Œ */
+    for( ;; );
 }
 
-
-
-void blue_control(void)
+/*===========================================================================
+ * SensorTask - ä¼ æ„Ÿå™¨æ•°æ®é‡‡é›† (ä¼˜å…ˆçº§ 3, å‘¨æœŸ 2s)
+ *===========================================================================*/
+static void prvSensorTask( void *pvParameters )
 {
-	
-	if (Serial_RxFlag == 1)
-	{
-		OLED_ShowString(3, 1,"Rx:             ");
-		OLED_ShowString(3, 4, Serial_RxPacket);
-		
-		//strtok strcmp atoi/atof
-		
-		char *Tag = strtok(Serial_RxPacket, ",");//·Ö¸î×Ö·û´®£¬È¡³ö¡°£¬¡±Ç°ÃæÄÚÈİ
-		
-		if (strcmp(Tag, "key") == 0)			//ÅĞ¶ÏÊÇ·ñÏàµÈ£¨°´¼ü£©
-		{
-			char *Name = strtok(NULL, ",");		//È¡µÚ¶ş¶Î
-			char *Action = strtok(NULL, ",");   //µÚÈı¶Î
-			
-			//²¹¹âµÆ
-			if (strcmp(Name, "OLED") == 0 && strcmp(Action, "up") == 0)
-			{
-				Auto_flag=0;
-				MyRTC_ReadTime();
-				manual_time=MyRTC_Time[4]*60+MyRTC_Time[5];
-				printf("OLED_ON\r\n");
-				LED1_ON();
-				LED2_ON();
-			}
-			else if (strcmp(Name, "OLED") == 0 && strcmp(Action, "down") == 0)
-			{
-				Auto_flag=0;
-				MyRTC_ReadTime();
-				manual_time=MyRTC_Time[4]*60+MyRTC_Time[5];
-				printf("LED_OFF\r\n");
-				LED1_OFF();
-				LED2_OFF();
-			}
-			
-			//Ë®±Ã
-			else if (strcmp(Name, "BUMP") == 0 && strcmp(Action, "up") == 0)
-			{
-				Auto_flag=0;
-				MyRTC_ReadTime();
-				manual_time=MyRTC_Time[4]*60+MyRTC_Time[5];
-				printf("BUMP_ON\r\n");
-				Bump_ON();
-			}
-			else if (strcmp(Name, "BUMP") == 0 && strcmp(Action, "down") == 0)
-			{
-				Auto_flag=0;
-				MyRTC_ReadTime();
-				manual_time=MyRTC_Time[4]*60+MyRTC_Time[5];
-				printf("BUMP_OFF\r\n");
-				Bump_OFF();
-			}
-			
-			
-			//ÎÂ¶È
-			else if (strcmp(Name, "TEMP") == 0 && strcmp(Action, "up") == 0)
-			{
-				printf("[display,0,0,TEMP:%03d,18]",temp);
-				printf("[display,90,0,ÉãÊÏ¶È]");
-			}
-			else if (strcmp(Name, "TEMP") == 0 && strcmp(Action, "down") == 0)
-			{
-				printf("[display,0,0,                 ]");
-			}
-			
-			
-			//ÍÁÈÀÊª¶È
-			else if (strcmp(Name, "HUMI") == 0 && strcmp(Action, "up") == 0)
-			{
-				printf("[display,0,30,HUMI:%.0f,18]",Soil_humi);
-				printf("[display,80,30,/100]");
-			}
-			else if (strcmp(Name, "HUMI") == 0 && strcmp(Action, "down") == 0)
-			{
-				printf("[display,0,30,                 ]");
-			}
-			
-			
-			//¹âÕÕÇ¿¶È
-			else if (strcmp(Name, "LIGHT") == 0 && strcmp(Action, "up") == 0)
-			{
-				printf("[display,0,60,LIGHT:%.0f,18]",light);
-				printf("[display,90,60,LX");
-			}
-			else if (strcmp(Name, "LIGHT") == 0 && strcmp(Action, "down") == 0)
-			{
-				printf("[display,0,60,                 ]");
-			}
-			
-			
-			//Ç¿×ª×Ô¶¯
-			else if (strcmp(Name, "AUTO") == 0 && strcmp(Action, "up") == 0)
-			{
-				Auto_flag=1;
-				printf("Auto_flag=1\r\n");
-			}
-			else if (strcmp(Name, "AUTO") == 0 && strcmp(Action, "down") == 0)
-			{
-				Auto_flag=0;
-				printf("Auto_flag=0\r\n");
-			}
-			
-		}
-		else ;
-		
-	
-		Serial_RxFlag = 0;
-	}
+    ( void ) pvParameters;
+    TickType_t xLastWakeTime = xTaskGetTickCount();
+
+    for( ;; )
+    {
+        /* DHT11 æ¸©æ¹¿åº¦ */
+        DHT11_Receive_Data( (uint8_t *)&g_temp, (uint8_t *)&g_temp2,
+                            (uint8_t *)&g_humi, (uint8_t *)&g_humi2 );
+
+        /* BH1750 å…‰ç…§å¼ºåº¦ */
+        Single_Write_BH1750( Continuously_H_Resolution_Mode );
+        Delay_ms( 120 );
+        g_light = Multiple_read_BH1750();
+
+        /* åœŸå£¤æ¹¿åº¦ */
+        g_Soil_humi = Soil_humidity();
+
+        vTaskDelayUntil( &xLastWakeTime, pdMS_TO_TICKS( 2000 ) );
+    }
 }
 
+/*===========================================================================
+ * ControlTask - è‡ªåŠ¨æ§åˆ¶é€»è¾‘ (ä¼˜å…ˆçº§ 2, å‘¨æœŸ 1s)
+ *===========================================================================*/
+static void prvControlTask( void *pvParameters )
+{
+    ( void ) pvParameters;
+    TickType_t xLastWakeTime = xTaskGetTickCount();
 
+    for( ;; )
+    {
+        if( xSemaphoreTake( xModeMutex, portMAX_DELAY ) == pdTRUE )
+        {
+            uint8_t auto_mode = g_Auto_flag;
+
+            if( auto_mode == 1 )
+            {
+                /* åœŸå£¤æ¹¿åº¦æ§åˆ¶æ°´æ³µ */
+                if( g_Soil_humi <= 20.0f )
+                {
+                    Bump_ON();
+                }
+                if( g_Soil_humi >= 60.0f )
+                {
+                    Bump_OFF();
+                }
+
+                /* å…‰ç…§å¼ºåº¦æ§åˆ¶è¡¥å…‰ç¯ */
+                if( g_light <= 1000.0f )
+                {
+                    LED1_ON();
+                    LED2_ON();
+                }
+                if( g_light > 1000.0f )
+                {
+                    LED1_OFF();
+                    LED2_OFF();
+                }
+            }
+
+            xSemaphoreGive( xModeMutex );
+        }
+
+        vTaskDelayUntil( &xLastWakeTime, pdMS_TO_TICKS( 1000 ) );
+    }
+}
+
+/*===========================================================================
+ * BTCommTask - è“ç‰™æŒ‡ä»¤å¤„ç† (ä¼˜å…ˆçº§ 2, äº‹ä»¶é©±åŠ¨)
+ * é€šè¿‡ USART1 ISR çš„ task notification å”¤é†’
+ *===========================================================================*/
+static void prvBTCommTask( void *pvParameters )
+{
+    ( void ) pvParameters;
+
+    for( ;; )
+    {
+        /* ç­‰å¾… ISR å‘æ¥çš„é€šçŸ¥ (æ”¶åˆ°å®Œæ•´æ•°æ®åŒ…) */
+        ulTaskNotifyTake( pdTRUE, portMAX_DELAY );
+
+        OLED_ShowString( 3, 1, "Rx:             " );
+        OLED_ShowString( 3, 4, Serial_RxPacket );
+
+        char *Tag = strtok( Serial_RxPacket, "," );
+
+        if( strcmp( Tag, "key" ) == 0 )
+        {
+            char *Name   = strtok( NULL, "," );
+            char *Action = strtok( NULL, "," );
+
+            /* ---- è¡¥å…‰ç¯ ---- */
+            if( strcmp( Name, "OLED" ) == 0 && strcmp( Action, "up" ) == 0 )
+            {
+                xSemaphoreTake( xModeMutex, portMAX_DELAY );
+                g_Auto_flag = 0;
+                MyRTC_ReadTime();
+                g_manual_time = MyRTC_Time[4] * 60 + MyRTC_Time[5];
+                xSemaphoreGive( xModeMutex );
+                printf( "OLED_ON\r\n" );
+                LED1_ON();
+                LED2_ON();
+            }
+            else if( strcmp( Name, "OLED" ) == 0 && strcmp( Action, "down" ) == 0 )
+            {
+                xSemaphoreTake( xModeMutex, portMAX_DELAY );
+                g_Auto_flag = 0;
+                MyRTC_ReadTime();
+                g_manual_time = MyRTC_Time[4] * 60 + MyRTC_Time[5];
+                xSemaphoreGive( xModeMutex );
+                printf( "LED_OFF\r\n" );
+                LED1_OFF();
+                LED2_OFF();
+            }
+
+            /* ---- æ°´æ³µ ---- */
+            else if( strcmp( Name, "BUMP" ) == 0 && strcmp( Action, "up" ) == 0 )
+            {
+                xSemaphoreTake( xModeMutex, portMAX_DELAY );
+                g_Auto_flag = 0;
+                MyRTC_ReadTime();
+                g_manual_time = MyRTC_Time[4] * 60 + MyRTC_Time[5];
+                xSemaphoreGive( xModeMutex );
+                printf( "BUMP_ON\r\n" );
+                Bump_ON();
+            }
+            else if( strcmp( Name, "BUMP" ) == 0 && strcmp( Action, "down" ) == 0 )
+            {
+                xSemaphoreTake( xModeMutex, portMAX_DELAY );
+                g_Auto_flag = 0;
+                MyRTC_ReadTime();
+                g_manual_time = MyRTC_Time[4] * 60 + MyRTC_Time[5];
+                xSemaphoreGive( xModeMutex );
+                printf( "BUMP_OFF\r\n" );
+                Bump_OFF();
+            }
+
+            /* ---- æ¸©åº¦æŸ¥è¯¢ ---- */
+            else if( strcmp( Name, "TEMP" ) == 0 && strcmp( Action, "up" ) == 0 )
+            {
+                printf( "[display,0,0,TEMP:%03d,18]", g_temp );
+                printf( "[display,90,0,æ‘„æ°åº¦]" );
+            }
+            else if( strcmp( Name, "TEMP" ) == 0 && strcmp( Action, "down" ) == 0 )
+            {
+                printf( "[display,0,0,                 ]" );
+            }
+
+            /* ---- åœŸå£¤æ¹¿åº¦æŸ¥è¯¢ ---- */
+            else if( strcmp( Name, "HUMI" ) == 0 && strcmp( Action, "up" ) == 0 )
+            {
+                printf( "[display,0,30,HUMI:%.0f,18]", g_Soil_humi );
+                printf( "[display,80,30,/100]" );
+            }
+            else if( strcmp( Name, "HUMI" ) == 0 && strcmp( Action, "down" ) == 0 )
+            {
+                printf( "[display,0,30,                 ]" );
+            }
+
+            /* ---- å…‰ç…§æŸ¥è¯¢ ---- */
+            else if( strcmp( Name, "LIGHT" ) == 0 && strcmp( Action, "up" ) == 0 )
+            {
+                printf( "[display,0,60,LIGHT:%.0f,18]", g_light );
+                printf( "[display,90,60,LX" );
+            }
+            else if( strcmp( Name, "LIGHT" ) == 0 && strcmp( Action, "down" ) == 0 )
+            {
+                printf( "[display,0,60,                 ]" );
+            }
+
+            /* ---- æ¨¡å¼åˆ‡æ¢ ---- */
+            else if( strcmp( Name, "AUTO" ) == 0 && strcmp( Action, "up" ) == 0 )
+            {
+                xSemaphoreTake( xModeMutex, portMAX_DELAY );
+                g_Auto_flag = 1;
+                xSemaphoreGive( xModeMutex );
+                printf( "Auto_flag=1\r\n" );
+            }
+            else if( strcmp( Name, "AUTO" ) == 0 && strcmp( Action, "down" ) == 0 )
+            {
+                xSemaphoreTake( xModeMutex, portMAX_DELAY );
+                g_Auto_flag = 0;
+                xSemaphoreGive( xModeMutex );
+                printf( "Auto_flag=0\r\n" );
+            }
+        }
+
+        Serial_RxFlag = 0;
+    }
+}
+
+/*===========================================================================
+ * VoiceCommTask - è¯­éŸ³æŒ‡ä»¤å¤„ç† (ä¼˜å…ˆçº§ 2, äº‹ä»¶é©±åŠ¨)
+ * é€šè¿‡ USART2 ISR çš„ task notification å”¤é†’
+ *===========================================================================*/
+static void prvVoiceCommTask( void *pvParameters )
+{
+    ( void ) pvParameters;
+
+    for( ;; )
+    {
+        /* ç­‰å¾… ISR å‘æ¥çš„é€šçŸ¥ */
+        ulTaskNotifyTake( pdTRUE, portMAX_DELAY );
+
+        OLED_ShowString( 3, 1, "Rx:             " );
+        OLED_ShowString( 3, 5, Serial_RxPacket2 );
+
+        /* ---- è¡¥å…‰ç¯ ---- */
+        if( strcmp( Serial_RxPacket2, "led_on" ) == 0 )
+        {
+            xSemaphoreTake( xModeMutex, portMAX_DELAY );
+            g_Auto_flag = 0;
+            MyRTC_ReadTime();
+            g_manual_time = MyRTC_Time[4] * 60 + MyRTC_Time[5];
+            xSemaphoreGive( xModeMutex );
+            LED1_ON();
+            LED2_ON();
+            Serial2_SendString( "LED_ON_OK\r\n" );
+            OLED_ShowString( 4, 4, "Tx:         " );
+            OLED_ShowString( 4, 4, "LED_ON_OK" );
+        }
+        else if( strcmp( Serial_RxPacket2, "led_off" ) == 0 )
+        {
+            xSemaphoreTake( xModeMutex, portMAX_DELAY );
+            g_Auto_flag = 0;
+            MyRTC_ReadTime();
+            g_manual_time = MyRTC_Time[4] * 60 + MyRTC_Time[5];
+            xSemaphoreGive( xModeMutex );
+            LED1_OFF();
+            LED2_OFF();
+            Serial2_SendString( "LED_OFF_OK\r\n" );
+            OLED_ShowString( 4, 4, "Tx:         " );
+            OLED_ShowString( 4, 4, "LED_OFF_OK" );
+        }
+
+        /* ---- æ°´æ³µ ---- */
+        else if( strcmp( Serial_RxPacket2, "bump_on" ) == 0 )
+        {
+            xSemaphoreTake( xModeMutex, portMAX_DELAY );
+            g_Auto_flag = 0;
+            MyRTC_ReadTime();
+            g_manual_time = MyRTC_Time[4] * 60 + MyRTC_Time[5];
+            xSemaphoreGive( xModeMutex );
+            Bump_ON();
+            Serial2_SendString( "bump_on_OK\r\n" );
+            OLED_ShowString( 4, 4, "Tx:         " );
+            OLED_ShowString( 4, 4, "bump_on_OK" );
+        }
+        else if( strcmp( Serial_RxPacket2, "bump_off" ) == 0 )
+        {
+            xSemaphoreTake( xModeMutex, portMAX_DELAY );
+            g_Auto_flag = 0;
+            MyRTC_ReadTime();
+            g_manual_time = MyRTC_Time[4] * 60 + MyRTC_Time[5];
+            xSemaphoreGive( xModeMutex );
+            Bump_OFF();
+            Serial2_SendString( "bump_off_OK\r\n" );
+            OLED_ShowString( 4, 4, "Tx:         " );
+            OLED_ShowString( 4, 4, "bump_off_OK" );
+        }
+
+        /* ---- æ¸©åº¦æ’­æŠ¥ ---- */
+        else if( strcmp( Serial_RxPacket2, "temperature" ) == 0 )
+        {
+            Serial2_Printf( "%d\r\n", g_temp );
+            Delay_ms( 1000 );
+            Serial2_Printf( "%d\r\n", g_temp );
+        }
+
+        /* ---- æ¹¿åº¦æ’­æŠ¥ ---- */
+        else if( strcmp( Serial_RxPacket2, "humidity" ) == 0 )
+        {
+            Serial2_Printf( "%.0f", g_Soil_humi );
+            Delay_ms( 1000 );
+            Serial2_Printf( "%.0f", g_Soil_humi );
+        }
+
+        /* ---- å…‰ç…§æ’­æŠ¥ ---- */
+        else if( strcmp( Serial_RxPacket2, "light" ) == 0 )
+        {
+            Serial2_Printf( "%.0f", g_light );
+            Delay_ms( 1000 );
+            Serial2_Printf( "%.0f", g_light );
+        }
+
+        /* ---- æœªçŸ¥æŒ‡ä»¤ ---- */
+        else
+        {
+            Serial2_SendString( "ERROR_COMMAND\r\n" );
+            OLED_ShowString( 4, 4, "                " );
+            OLED_ShowString( 4, 4, "ERROR_COMMAND" );
+        }
+
+        Serial_RxFlag2 = 0;
+    }
+}
+
+/*===========================================================================
+ * DisplayTask - OLED æ˜¾ç¤ºåˆ·æ–° (ä¼˜å…ˆçº§ 1, å‘¨æœŸ 500ms)
+ *===========================================================================*/
+static void prvDisplayTask( void *pvParameters )
+{
+    ( void ) pvParameters;
+    TickType_t xLastWakeTime = xTaskGetTickCount();
+
+    for( ;; )
+    {
+        OLED_ShowNum( 2, 4,  g_temp,      3 );
+        OLED_ShowNum( 2, 11, g_humi,      3 );
+        OLED_ShowNum( 1, 14, (uint32_t)g_Soil_humi, 2 );
+        OLED_ShowNum( 1, 3,  (uint32_t)g_light,     5 );
+
+        vTaskDelayUntil( &xLastWakeTime, pdMS_TO_TICKS( 500 ) );
+    }
+}
+
+/*===========================================================================
+ * WatchdogTask - æ‰‹åŠ¨æ¨¡å¼è¶…æ—¶è‡ªåŠ¨æ¢å¤ (ä¼˜å…ˆçº§ 1, å‘¨æœŸ 60s)
+ *===========================================================================*/
+static void prvWatchdogTask( void *pvParameters )
+{
+    ( void ) pvParameters;
+    uint32_t current_time;
+
+    for( ;; )
+    {
+        if( xSemaphoreTake( xModeMutex, portMAX_DELAY ) == pdTRUE )
+        {
+            if( g_Auto_flag == 0 )
+            {
+                MyRTC_ReadTime();
+                current_time = MyRTC_Time[4] * 60 + MyRTC_Time[5];
+
+                if( current_time >= g_manual_time )
+                {
+                    if( ( current_time - g_manual_time ) >= 60 )
+                    {
+                        g_Auto_flag = 1;
+                    }
+                }
+                else
+                {
+                    if( ( current_time + 60 * 60 - g_manual_time ) >= 60 )
+                    {
+                        g_Auto_flag = 1;
+                    }
+                }
+            }
+
+            /* è‡ªåŠ¨æ¨¡å¼æ¢å¤æ—¶é€šçŸ¥è¯­éŸ³æ¨¡å— */
+            if( ( g_Auto_flag == 1 ) && ( g_manual_time != 0 ) )
+            {
+                g_manual_time = 0;
+                Serial2_Printf( "%d\r\n", 70000 );
+            }
+
+            xSemaphoreGive( xModeMutex );
+        }
+
+        vTaskDelay( pdMS_TO_TICKS( 60000 ) );
+    }
+}
